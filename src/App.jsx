@@ -38,7 +38,64 @@ const CLUSTER_COLORS = {
   "Majority Black / Underserved": "#a855f7",
 };
 
+// Score color + label
 const SC = s => s >= 72 ? "#10b981" : s >= 58 ? "#f59e0b" : "#ef4444";
+const SCORE_LABEL = s => s >= 80 ? "Excellent opportunity" : s >= 70 ? "Strong potential" : s >= 58 ? "Moderate potential" : "High risk";
+const CONFIDENCE = loc => {
+  const n = loc.details?.n_nearby_competitors || 0;
+  const cuisine = loc.score_breakdown?.cuisine_fit || 0;
+  const tract = loc.score_breakdown?.tract_opportunity || 0;
+  if (tract >= 70 && cuisine >= 50 && n <= 8) return { label: "High confidence", color: "#10b981" };
+  if (tract >= 55 && cuisine >= 35) return { label: "Medium confidence", color: "#f59e0b" };
+  return { label: "Lower confidence", color: "#ef4444" };
+};
+
+// Generate bullet why-this-works
+function generateBullets(loc) {
+  const bullets = [];
+  const n = loc.details?.n_nearby_competitors || 0;
+  const income = loc.details?.median_income || 0;
+  const edu = loc.details?.pct_college_educated || 0;
+  const capture = loc.details?.huff_market_capture || 0.5;
+  const prior = loc.details?.prior_stars || 0;
+  const rent = loc.details?.est_monthly_rent_2000sqft || 0;
+  const tract = loc.score_breakdown?.tract_opportunity || 0;
+
+  if (tract >= 70) bullets.push(`Top-ranked ${loc.cluster} tract — strong restaurant success history`);
+  if (n <= 4) bullets.push(`Only ${n} competing restaurants within 500m — rare low-competition spot`);
+  else if (n <= 8) bullets.push(`${n} nearby competitors — manageable competition`);
+  if (income >= 90000) bullets.push(`High-income customer base ($${(income / 1000).toFixed(0)}K median)`);
+  else if (income >= 65000) bullets.push(`Solid middle-income market ($${(income / 1000).toFixed(0)}K median)`);
+  if (edu >= 55) bullets.push(`${edu.toFixed(0)}% college-educated — adventurous, willing to spend`);
+  if (capture < 0.05) bullets.push("No single restaurant dominates — open market for new entrant");
+  if (prior >= 4.0) bullets.push(`Previously hosted a ${prior.toFixed(1)}★ business — proven food destination`);
+  if (rent < 3000) bullets.push(`Affordable rent estimate (~$${(rent / 1000).toFixed(1)}K/mo for 2K sqft)`);
+
+  return bullets.slice(0, 4);
+}
+
+// Generate risk bullets
+function generateRisks(loc) {
+  const risks = [];
+  const n = loc.details?.n_nearby_competitors || 0;
+  const income = loc.details?.median_income || 0;
+  const unemployment = loc.details?.unemployment_rate || 0;
+  const cuisine = loc.score_breakdown?.cuisine_fit || 0;
+  const rent = loc.details?.est_monthly_rent_2000sqft || 0;
+  const capture = loc.details?.huff_market_capture || 0;
+  const renter = loc.details?.pct_renter || 0;
+
+  if (n > 15) risks.push(`High competition — ${n} restaurants nearby will make differentiation difficult`);
+  else if (n > 8) risks.push(`${n} nearby restaurants — you'll need a clear point of difference`);
+  if (income < 50000) risks.push("Lower median income may limit average spend per customer");
+  if (unemployment > 10) risks.push(`${unemployment.toFixed(1)}% unemployment — reduced disposable income in area`);
+  if (cuisine < 35) risks.push("Demographic mix is a weak match for this cuisine type");
+  if (rent > 7000) risks.push(`High estimated rent (~$${(rent / 1000).toFixed(1)}K/mo) — tight margins`);
+  if (capture > 0.15) risks.push("One restaurant already dominates local demand — hard to compete");
+  if (renter < 30) risks.push("Owner-occupied area — lower density of frequent dining-out customers");
+
+  return risks.slice(0, 3);
+}
 
 function parsePrompt(text) {
   const lower = text.toLowerCase();
@@ -74,8 +131,7 @@ function getLocations(cuisine, price, filters = {}) {
       if (filters.competition === "high" && n <= 12) return false;
     }
     if (filters.maxRent) {
-      const r = loc.details?.est_monthly_rent_2000sqft || 0;
-      if (r > filters.maxRent) return false;
+      if ((loc.details?.est_monthly_rent_2000sqft || 0) > filters.maxRent) return false;
     }
     return true;
   });
@@ -83,11 +139,11 @@ function getLocations(cuisine, price, filters = {}) {
 
 function makeIcon(score, rank, selected) {
   const color = SC(score);
-  const size = selected ? 46 : rank === 1 ? 42 : 36;
-  const svg = `<svg width="${size}" height="${size}" viewBox="0 0 46 46" xmlns="http://www.w3.org/2000/svg">
-    <circle cx="23" cy="23" r="${size / 2 - 3}" fill="${color}" opacity="${selected ? 1 : 0.88}"/>
-    <circle cx="23" cy="23" r="${size / 2 - 3}" fill="none" stroke="white" stroke-width="2.5"/>
-    <text x="23" y="28" text-anchor="middle" fill="white" font-size="${size > 40 ? 14 : 12}" font-weight="800" font-family="DM Sans,sans-serif">${rank}</text>
+  const size = selected ? 48 : rank === 1 ? 44 : 36;
+  const svg = `<svg width="${size}" height="${size}" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="24" cy="24" r="${size / 2 - 3}" fill="${color}" opacity="${selected ? 1 : 0.9}"/>
+    <circle cx="24" cy="24" r="${size / 2 - 3}" fill="none" stroke="white" stroke-width="2.5"/>
+    <text x="24" y="29" text-anchor="middle" fill="white" font-size="${size > 40 ? 14 : 12}" font-weight="800" font-family="DM Sans,sans-serif">${rank}</text>
   </svg>`;
   return L.divIcon({ html: svg, className: "", iconSize: [size, size], iconAnchor: [size / 2, size / 2], popupAnchor: [0, -size / 2] });
 }
@@ -98,13 +154,9 @@ function MapFlyTo({ lat, lon }) {
   return null;
 }
 
-function MapFitBounds({ locations }) {
+function ResetView() {
   const map = useMap();
-  useEffect(() => {
-    if (!locations.length) return;
-    // Always center on Philadelphia center city first
-    map.setView([39.952, -75.165], 13);
-  }, [locations.length]);
+  useEffect(() => { map.setView([39.952, -75.165], 13); }, []);
   return null;
 }
 
@@ -124,8 +176,8 @@ function ScoreRing({ score, size = 64 }) {
         />
       </svg>
       <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
-        <span style={{ fontSize: size > 55 ? 18 : 14, fontWeight: 900, color, lineHeight: 1, fontFamily: "'DM Sans',sans-serif" }}>{score}</span>
-        <span style={{ fontSize: 9, color: "#475569", fontFamily: "'DM Sans',sans-serif" }}>/100</span>
+        <span style={{ fontSize: size > 55 ? 18 : 13, fontWeight: 900, color, lineHeight: 1, fontFamily: "'DM Sans',sans-serif" }}>{score}</span>
+        <span style={{ fontSize: 8, color: "#475569", fontFamily: "'DM Sans',sans-serif" }}>/100</span>
       </div>
     </div>
   );
@@ -147,12 +199,16 @@ function Bar({ label, value, color }) {
   );
 }
 
+// ── Location Card ──────────────────────────────────────────────────────────
 function LocationCard({ loc, rank, onSelect, onCompare, isSelected, isComparing, delay }) {
   const cc = CLUSTER_COLORS[loc.cluster] || "#64748b";
   const n = loc.details?.n_nearby_competitors || 0;
   const compColor = n <= 4 ? "#10b981" : n <= 12 ? "#f59e0b" : "#ef4444";
-  const compLabel = n <= 4 ? "Low" : n <= 12 ? "Medium" : "High";
+  const compLabel = n <= 4 ? "Low competition" : n <= 12 ? "Medium competition" : "High competition";
+  const conf = CONFIDENCE(loc);
   const isTop = rank === 1;
+  const scoreLabel = SCORE_LABEL(loc.score);
+  const scoreColor = SC(loc.score);
 
   return (
     <motion.div
@@ -161,20 +217,20 @@ function LocationCard({ loc, rank, onSelect, onCompare, isSelected, isComparing,
       onClick={() => onSelect(loc)}
       style={{
         background: isSelected ? "#0d1f30" : isTop ? "#0d1520" : "#0d1117",
-        border: `1px solid ${isSelected ? "#3b82f6" : isTop ? SC(loc.score) + "44" : "#1e293b"}`,
-        borderLeft: isTop ? `4px solid ${SC(loc.score)}` : undefined,
+        border: `1px solid ${isSelected ? "#3b82f6" : isTop ? scoreColor + "55" : "#1e293b"}`,
+        borderLeft: isTop ? `4px solid ${scoreColor}` : undefined,
         borderRadius: 14, padding: isTop ? "22px 20px" : "16px 18px",
         cursor: "pointer", transition: "all 0.15s",
       }}
     >
-      {/* Top row */}
       <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
         <div style={{
           width: isTop ? 34 : 28, height: isTop ? 34 : 28, borderRadius: 9, flexShrink: 0, marginTop: 2,
           background: rank === 1 ? "#fbbf24" : rank === 2 ? "#94a3b8" : rank === 3 ? "#cd7c2f" : "#1e293b",
           display: "flex", alignItems: "center", justifyContent: "center",
           fontSize: isTop ? 14 : 12, fontWeight: 800, color: rank <= 3 ? "#000" : "#64748b",
-          fontFamily: "'DM Sans',sans-serif", boxShadow: isTop ? "0 0 12px #fbbf2466" : undefined,
+          fontFamily: "'DM Sans',sans-serif",
+          boxShadow: isTop ? "0 0 14px #fbbf2455" : undefined,
         }}>{rank}</div>
 
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -186,23 +242,28 @@ function LocationCard({ loc, rank, onSelect, onCompare, isSelected, isComparing,
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "3px 9px", borderRadius: 999, background: `${cc}18`, border: `1px solid ${cc}33`, fontSize: 10, color: cc, fontFamily: "'DM Sans',sans-serif", fontWeight: 600 }}>
-              <span style={{ width: 5, height: 5, borderRadius: "50%", background: cc, display: "inline-block" }} />
-              {loc.cluster}
+              <span style={{ width: 5, height: 5, borderRadius: "50%", background: cc, display: "inline-block" }} />{loc.cluster}
             </span>
             <span style={{ padding: "3px 9px", borderRadius: 999, background: `${compColor}18`, border: `1px solid ${compColor}33`, fontSize: 10, color: compColor, fontFamily: "'DM Sans',sans-serif", fontWeight: 600 }}>
-              {compLabel} competition
+              {compLabel}
             </span>
           </div>
         </div>
 
-        <ScoreRing score={loc.score} size={isTop ? 68 : 54} />
+        {/* Score + label */}
+        <div style={{ flexShrink: 0, textAlign: "center" }}>
+          <ScoreRing score={loc.score} size={isTop ? 68 : 52} />
+          <div style={{ fontSize: 9, color: scoreColor, fontFamily: "'DM Sans',sans-serif", fontWeight: 700, marginTop: 4, textAlign: "center", maxWidth: 72 }}>
+            {scoreLabel}
+          </div>
+        </div>
       </div>
 
-      {/* Stats row */}
+      {/* Stats */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 6, marginTop: 14 }}>
         {[
           { l: "Income", v: `$${((loc.details?.median_income || 0) / 1000).toFixed(0)}K` },
-          { l: "Rivals", v: `${loc.details?.n_nearby_competitors || 0}` },
+          { l: "Rivals", v: `${n}` },
           { l: "Est. Rent", v: `$${((loc.details?.est_monthly_rent_2000sqft || 0) / 1000).toFixed(1)}K/mo` },
           { l: "Prior ★", v: `${(loc.details?.prior_stars || 0).toFixed(1)}` },
         ].map(({ l, v }) => (
@@ -213,9 +274,14 @@ function LocationCard({ loc, rank, onSelect, onCompare, isSelected, isComparing,
         ))}
       </div>
 
-      {/* Reason */}
-      <div style={{ marginTop: 10, fontSize: 12, color: "#64748b", lineHeight: 1.65, fontFamily: "'DM Sans',sans-serif" }}>
-        {loc.reason}
+      {/* Confidence + reason preview */}
+      <div style={{ marginTop: 10, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <span style={{ fontSize: 10, color: conf.color, fontFamily: "'DM Sans',sans-serif", fontWeight: 600 }}>
+          ● {conf.label}
+        </span>
+        <span style={{ fontSize: 10, color: "#334155", fontFamily: "'DM Sans',sans-serif" }}>
+          Based on {n} nearby rivals · ${((loc.details?.median_income || 0) / 1000).toFixed(0)}K income match
+        </span>
       </div>
 
       {/* Actions */}
@@ -223,7 +289,7 @@ function LocationCard({ loc, rank, onSelect, onCompare, isSelected, isComparing,
         onClick={e => e.stopPropagation()}>
         <button onClick={() => onSelect(loc)}
           style={{ fontSize: 12, color: "#3b82f6", background: "none", border: "none", cursor: "pointer", fontFamily: "'DM Sans',sans-serif", padding: 0, fontWeight: 600 }}>
-          Full details →
+          Full analysis →
         </button>
         <button onClick={e => { e.stopPropagation(); onCompare(loc); }}
           style={{
@@ -239,102 +305,118 @@ function LocationCard({ loc, rank, onSelect, onCompare, isSelected, isComparing,
   );
 }
 
-// ── Detail Drawer — fixed positioning ──────────────────────────────────────
+// ── Detail Drawer ──────────────────────────────────────────────────────────
 function DetailDrawer({ loc, onClose, onCompare, isComparing }) {
   if (!loc) return null;
   const cc = CLUSTER_COLORS[loc.cluster] || "#64748b";
   const n = loc.details?.n_nearby_competitors || 0;
   const compColor = n <= 4 ? "#10b981" : n <= 12 ? "#f59e0b" : "#ef4444";
   const scoreColor = SC(loc.score);
+  const conf = CONFIDENCE(loc);
+  const bullets = generateBullets(loc);
+  const risks = generateRisks(loc);
 
   return (
     <>
-      {/* Backdrop */}
-      <motion.div
-        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
         onClick={onClose}
-        style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 998 }}
-      />
-      {/* Drawer */}
+        style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.65)", zIndex: 998 }} />
       <motion.div
         initial={{ x: "100%" }} animate={{ x: 0 }} exit={{ x: "100%" }}
         transition={{ duration: 0.3, ease: "easeOut" }}
-        style={{
-          position: "fixed", top: 0, right: 0, bottom: 0,
-          width: Math.min(480, window.innerWidth - 20),
-          background: "#0d1117",
-          borderLeft: "1px solid #1e293b",
-          zIndex: 999,
-          overflowY: "auto",
-          display: "flex",
-          flexDirection: "column",
-        }}
+        style={{ position: "fixed", top: 0, right: 0, bottom: 0, width: Math.min(500, window.innerWidth - 20), background: "#0d1117", borderLeft: "1px solid #1e293b", zIndex: 999, overflowY: "auto" }}
       >
         {/* Header */}
         <div style={{ padding: "16px 24px", borderBottom: "1px solid #1e293b", position: "sticky", top: 0, background: "#0d1117", zIndex: 10, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span style={{ fontSize: 11, color: "#475569", letterSpacing: "0.1em", textTransform: "uppercase", fontFamily: "'DM Sans',sans-serif" }}>Location Details</span>
+          <div>
+            <div style={{ fontSize: 10, color: "#475569", letterSpacing: "0.1em", textTransform: "uppercase", fontFamily: "'DM Sans',sans-serif" }}>Full Analysis</div>
+            <div style={{ fontSize: 13, color: "#64748b", fontFamily: "'DM Sans',sans-serif", marginTop: 2 }}>{loc.address} · {loc.neighborhood}</div>
+          </div>
           <button onClick={onClose}
             style={{ background: "#1e293b", border: "none", color: "#94a3b8", width: 32, height: 32, borderRadius: 9, cursor: "pointer", fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>
             ✕
           </button>
         </div>
 
-        <div style={{ padding: "24px", flex: 1 }}>
+        <div style={{ padding: "24px" }}>
 
-          {/* Address block */}
-          <div style={{ padding: "18px", background: "#080c10", borderRadius: 14, border: "1px solid #1e293b", marginBottom: 20 }}>
-            <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 10, fontFamily: "'DM Sans',sans-serif" }}>📍 Address</div>
-            <div style={{ fontFamily: "'Fraunces',serif", fontSize: 22, fontWeight: 900, color: "#f1f5f9", marginBottom: 4, lineHeight: 1.2 }}>{loc.address}</div>
-            <div style={{ fontSize: 13, color: "#64748b", fontFamily: "'DM Sans',sans-serif", marginBottom: 10 }}>
-              {loc.neighborhood} · Philadelphia, PA {loc.zip}
+          {/* Score hero */}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, padding: "20px", background: "#080c10", borderRadius: 14, border: `1px solid ${scoreColor}33` }}>
+            <div>
+              <div style={{ fontSize: 42, fontWeight: 900, color: scoreColor, fontFamily: "'Fraunces',serif", lineHeight: 1 }}>{loc.score}</div>
+              <div style={{ fontSize: 12, color: "#475569", fontFamily: "'DM Sans',sans-serif", marginTop: 2 }}>out of 100</div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: scoreColor, fontFamily: "'DM Sans',sans-serif", marginTop: 6 }}>{SCORE_LABEL(loc.score)}</div>
+              <div style={{ fontSize: 11, color: conf.color, fontFamily: "'DM Sans',sans-serif", marginTop: 4, fontWeight: 600 }}>● {conf.label}</div>
             </div>
-            {loc.details?.zoning && loc.details.zoning !== "nan" && (
-              <span style={{ padding: "3px 10px", borderRadius: 999, background: "#1e293b", border: "1px solid #334155", fontSize: 11, color: "#64748b", fontFamily: "'DM Sans',sans-serif" }}>
-                Zoning: {loc.details.zoning}
-              </span>
-            )}
+            <ScoreRing score={loc.score} size={84} />
           </div>
 
-          {/* Score + cluster */}
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
-            <div>
-              <div style={{ fontSize: 32, fontWeight: 900, color: scoreColor, fontFamily: "'Fraunces',serif", lineHeight: 1 }}>{loc.score}<span style={{ fontSize: 14, color: "#475569" }}>/100</span></div>
-              <div style={{ fontSize: 11, color: "#475569", fontFamily: "'DM Sans',sans-serif", marginTop: 4 }}>Opportunity Score</div>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "4px 12px", borderRadius: 999, background: `${cc}18`, border: `1px solid ${cc}33`, fontSize: 11, color: cc, fontFamily: "'DM Sans',sans-serif", fontWeight: 600, marginTop: 8 }}>
-                <span style={{ width: 6, height: 6, borderRadius: "50%", background: cc, display: "inline-block" }} />{loc.cluster}
+          {/* Address */}
+          <div style={{ padding: "16px", background: "#080c10", borderRadius: 12, border: "1px solid #1e293b", marginBottom: 16 }}>
+            <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 8, fontFamily: "'DM Sans',sans-serif" }}>📍 Location</div>
+            <div style={{ fontFamily: "'Fraunces',serif", fontSize: 20, fontWeight: 900, color: "#f1f5f9", marginBottom: 3 }}>{loc.address}</div>
+            <div style={{ fontSize: 13, color: "#64748b", fontFamily: "'DM Sans',sans-serif", marginBottom: 8 }}>{loc.neighborhood} · Philadelphia, PA {loc.zip}</div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "3px 10px", borderRadius: 999, background: `${cc}18`, border: `1px solid ${cc}33`, fontSize: 10, color: cc, fontFamily: "'DM Sans',sans-serif", fontWeight: 600 }}>
+                <span style={{ width: 5, height: 5, borderRadius: "50%", background: cc, display: "inline-block" }} />{loc.cluster}
               </span>
+              {loc.details?.zoning && loc.details.zoning !== "nan" && (
+                <span style={{ padding: "3px 10px", borderRadius: 999, background: "#1e293b", border: "1px solid #334155", fontSize: 10, color: "#64748b", fontFamily: "'DM Sans',sans-serif" }}>
+                  {loc.details.zoning}
+                </span>
+              )}
             </div>
-            <ScoreRing score={loc.score} size={80} />
           </div>
 
           {/* Rent */}
-          <div style={{ padding: "18px", background: "#080c10", borderRadius: 14, border: "1px solid #1e293b", marginBottom: 20 }}>
+          <div style={{ padding: "16px", background: "#080c10", borderRadius: 12, border: "1px solid #1e293b", marginBottom: 16 }}>
             <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 12, fontFamily: "'DM Sans',sans-serif" }}>💰 Estimated Monthly Rent</div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
               <div>
-                <div style={{ fontSize: 28, fontWeight: 900, color: "#10b981", fontFamily: "'Fraunces',serif", lineHeight: 1 }}>
-                  ${((loc.details?.est_monthly_rent_2000sqft || 0) / 1000).toFixed(1)}K
-                </div>
-                <div style={{ fontSize: 11, color: "#475569", fontFamily: "'DM Sans',sans-serif", marginTop: 2 }}>for 2,000 sqft/mo</div>
+                <div style={{ fontSize: 26, fontWeight: 900, color: "#10b981", fontFamily: "'Fraunces',serif", lineHeight: 1 }}>${((loc.details?.est_monthly_rent_2000sqft || 0) / 1000).toFixed(1)}K</div>
+                <div style={{ fontSize: 11, color: "#475569", fontFamily: "'DM Sans',sans-serif", marginTop: 2 }}>for ~2,000 sqft/mo</div>
               </div>
               <div>
-                <div style={{ fontSize: 28, fontWeight: 900, color: "#f59e0b", fontFamily: "'Fraunces',serif", lineHeight: 1 }}>
-                  ${(loc.details?.rent_per_sqft_monthly || 0).toFixed(2)}
-                </div>
-                <div style={{ fontSize: 11, color: "#475569", fontFamily: "'DM Sans',sans-serif", marginTop: 2 }}>per sqft/month</div>
+                <div style={{ fontSize: 26, fontWeight: 900, color: "#f59e0b", fontFamily: "'Fraunces',serif", lineHeight: 1 }}>${(loc.details?.rent_per_sqft_monthly || 0).toFixed(2)}</div>
+                <div style={{ fontSize: 11, color: "#475569", fontFamily: "'DM Sans',sans-serif", marginTop: 2 }}>per sqft / month</div>
               </div>
+            </div>
+            <div style={{ marginTop: 10, fontSize: 11, color: "#334155", fontFamily: "'DM Sans',sans-serif" }}>
+              Estimated from OPA assessed market value using 7% cap rate. Actual rent may vary.
             </div>
           </div>
 
-          {/* Why */}
-          <div style={{ padding: "18px", background: "#080c10", borderRadius: 14, border: "1px solid #1e293b", marginBottom: 20 }}>
-            <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 10, fontFamily: "'DM Sans',sans-serif" }}>🧠 Why This Location?</div>
-            <p style={{ fontSize: 14, color: "#94a3b8", lineHeight: 1.75, fontFamily: "'DM Sans',sans-serif" }}>{loc.reason}</p>
+          {/* Why this works — BULLET POINTS */}
+          <div style={{ padding: "16px", background: "#061a0e", borderRadius: 12, border: "1px solid #10b98133", marginBottom: 16 }}>
+            <div style={{ fontSize: 10, color: "#10b981", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 12, fontFamily: "'DM Sans',sans-serif", fontWeight: 700 }}>✓ Why this works</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {bullets.map((b, i) => (
+                <div key={i} style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                  <span style={{ color: "#10b981", fontSize: 13, marginTop: 1, flexShrink: 0 }}>•</span>
+                  <span style={{ fontSize: 13, color: "#94a3b8", lineHeight: 1.6, fontFamily: "'DM Sans',sans-serif" }}>{b}</span>
+                </div>
+              ))}
+            </div>
           </div>
 
+          {/* What could go wrong — RISKS */}
+          {risks.length > 0 && (
+            <div style={{ padding: "16px", background: "#1a0808", borderRadius: 12, border: "1px solid #ef444433", marginBottom: 16 }}>
+              <div style={{ fontSize: 10, color: "#ef4444", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 12, fontFamily: "'DM Sans',sans-serif", fontWeight: 700 }}>⚠ What could go wrong</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {risks.map((r, i) => (
+                  <div key={i} style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                    <span style={{ color: "#ef4444", fontSize: 13, marginTop: 1, flexShrink: 0 }}>•</span>
+                    <span style={{ fontSize: 13, color: "#94a3b8", lineHeight: 1.6, fontFamily: "'DM Sans',sans-serif" }}>{r}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Score breakdown */}
-          <div style={{ marginBottom: 20 }}>
-            <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 14, fontFamily: "'DM Sans',sans-serif" }}>📊 Score Breakdown</div>
+          <div style={{ marginBottom: 16 }}>
+            <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 12, fontFamily: "'DM Sans',sans-serif" }}>📊 Score Breakdown</div>
             <Bar label="Tract Opportunity" value={loc.score_breakdown?.tract_opportunity || 0} color="#3b82f6" />
             <Bar label="Competition Gap" value={loc.score_breakdown?.competition_gap || 0} color="#10b981" />
             <Bar label="Cuisine Fit" value={loc.score_breakdown?.cuisine_fit || 0} color="#f59e0b" />
@@ -343,19 +425,19 @@ function DetailDrawer({ loc, onClose, onCompare, isComparing }) {
             <Bar label="Prior Location" value={loc.score_breakdown?.prior_signal || 0} color="#ec4899" />
           </div>
 
-          {/* Metrics grid */}
-          <div style={{ marginBottom: 20 }}>
+          {/* Key metrics */}
+          <div style={{ marginBottom: 16 }}>
             <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 12, fontFamily: "'DM Sans',sans-serif" }}>🏘️ Key Metrics</div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
               {[
                 { k: "Median Income", v: `$${((loc.details?.median_income || 0) / 1000).toFixed(0)}K` },
                 { k: "College Educated", v: `${loc.details?.pct_college_educated || 0}%` },
-                { k: "Nearby Rivals", v: `${loc.details?.n_nearby_competitors || 0}`, c: compColor },
+                { k: "Nearby Rivals", v: `${n}`, c: compColor },
                 { k: "Rival Avg Stars", v: `${(loc.details?.avg_competitor_stars || 0).toFixed(1)}★` },
                 { k: "Renter Rate", v: `${loc.details?.pct_renter || 0}%` },
                 { k: "Unemployment", v: `${loc.details?.unemployment_rate || 0}%` },
                 { k: "Market Capture", v: `${((loc.details?.huff_market_capture || 0) * 100).toFixed(1)}%` },
-                { k: "Food Licenses", v: `${loc.details?.n_active_food_licenses || 0} active` },
+                { k: "Active Licenses", v: `${loc.details?.n_active_food_licenses || 0}` },
               ].map(({ k, v, c }) => (
                 <div key={k} style={{ background: "#080c10", borderRadius: 10, padding: "12px 14px", border: "1px solid #1e293b" }}>
                   <div style={{ fontSize: 10, color: "#334155", fontFamily: "'DM Sans',sans-serif", marginBottom: 4 }}>{k}</div>
@@ -366,12 +448,12 @@ function DetailDrawer({ loc, onClose, onCompare, isComparing }) {
           </div>
 
           {/* Demographics */}
-          <div style={{ padding: "18px", background: "#080c10", borderRadius: 14, border: "1px solid #1e293b", marginBottom: 20 }}>
-            <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 14, fontFamily: "'DM Sans',sans-serif" }}>👥 Demographics</div>
+          <div style={{ padding: "16px", background: "#080c10", borderRadius: 12, border: "1px solid #1e293b", marginBottom: 16 }}>
+            <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 12, fontFamily: "'DM Sans',sans-serif" }}>👥 Demographics</div>
             {[
               { l: "White", p: loc.details?.pct_white || 0, c: "#94a3b8" },
               { l: "Black", p: loc.details?.pct_black || 0, c: "#a855f7" },
-              { l: "Hispanic / Latino", p: loc.details?.pct_hispanic_latino || 0, c: "#ef4444" },
+              { l: "Hispanic/Latino", p: loc.details?.pct_hispanic_latino || 0, c: "#ef4444" },
               { l: "Asian", p: loc.details?.pct_asian || 0, c: "#f59e0b" },
               { l: "Foreign Born", p: loc.details?.pct_foreign_born || 0, c: "#06b6d4" },
             ].map(({ l, p, c }) => (
@@ -388,7 +470,7 @@ function DetailDrawer({ loc, onClose, onCompare, isComparing }) {
           </div>
 
           {/* Prior business */}
-          <div style={{ padding: "18px", background: "#080c10", borderRadius: 14, border: "1px solid #1e293b", marginBottom: 20 }}>
+          <div style={{ padding: "16px", background: "#080c10", borderRadius: 12, border: "1px solid #1e293b", marginBottom: 20 }}>
             <div style={{ fontSize: 10, color: "#475569", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 10, fontFamily: "'DM Sans',sans-serif" }}>🏪 Previously at This Address</div>
             <div style={{ fontSize: 15, fontWeight: 700, color: "#f1f5f9", fontFamily: "'DM Sans',sans-serif", marginBottom: 4 }}>{loc.details?.prior_name || loc.name}</div>
             <div style={{ fontSize: 12, color: "#475569", fontFamily: "'DM Sans',sans-serif", marginBottom: 8 }}>
@@ -399,7 +481,6 @@ function DetailDrawer({ loc, onClose, onCompare, isComparing }) {
             </div>
           </div>
 
-          {/* Compare CTA */}
           <button onClick={() => onCompare(loc)}
             style={{
               width: "100%", padding: "15px", borderRadius: 12, fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: "'DM Sans',sans-serif", transition: "all 0.15s",
@@ -415,14 +496,14 @@ function DetailDrawer({ loc, onClose, onCompare, isComparing }) {
   );
 }
 
-// ── Compare panel ──────────────────────────────────────────────────────────
+// ── Compare Top 3 Panel ────────────────────────────────────────────────────
 function ComparePanel({ items, onRemove, onClose }) {
   const METRICS = [
     { key: "score", label: "Overall Score", fmt: v => `${v}/100`, higher: true },
     { key: "details.median_income", label: "Median Income", fmt: v => `$${(v / 1000).toFixed(0)}K`, higher: true },
     { key: "details.n_nearby_competitors", label: "Nearby Rivals", fmt: v => `${v}`, higher: false },
     { key: "details.est_monthly_rent_2000sqft", label: "Monthly Rent", fmt: v => `$${(v / 1000).toFixed(1)}K`, higher: false },
-    { key: "details.pct_college_educated", label: "College Educ.", fmt: v => `${v}%`, higher: true },
+    { key: "details.pct_college_educated", label: "College Educated", fmt: v => `${v}%`, higher: true },
     { key: "details.prior_stars", label: "Prior Stars", fmt: v => `${v}★`, higher: true },
     { key: "score_breakdown.tract_opportunity", label: "Tract Score", fmt: v => `${v}`, higher: true },
     { key: "score_breakdown.competition_gap", label: "Comp. Gap", fmt: v => `${v}`, higher: true },
@@ -434,23 +515,30 @@ function ComparePanel({ items, onRemove, onClose }) {
   return (
     <motion.div initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }}
       transition={{ duration: 0.3, ease: "easeOut" }}
-      style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 150, background: "#0d1117", borderTop: "1px solid #1e293b", maxHeight: "55vh", overflowY: "auto" }}>
+      style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 150, background: "#0d1117", borderTop: "2px solid #1e293b", maxHeight: "58vh", overflowY: "auto" }}>
       <div style={{ padding: "16px 28px", display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #0f172a", position: "sticky", top: 0, background: "#0d1117" }}>
-        <span style={{ fontSize: 16, fontWeight: 800, color: "#f1f5f9", fontFamily: "'Fraunces',serif" }}>Compare Locations</span>
+        <div>
+          <span style={{ fontSize: 17, fontWeight: 800, color: "#f1f5f9", fontFamily: "'Fraunces',serif" }}>Compare Locations</span>
+          <div style={{ fontSize: 11, color: "#334155", fontFamily: "'DM Sans',sans-serif", marginTop: 2 }}>Best value highlighted in green</div>
+        </div>
         <button onClick={onClose} style={{ background: "#1e293b", border: "none", color: "#94a3b8", width: 30, height: 30, borderRadius: 8, cursor: "pointer", fontSize: 14, fontWeight: 700 }}>✕</button>
       </div>
-      <div style={{ padding: "0 28px 24px", overflowX: "auto" }}>
+      <div style={{ padding: "0 28px 28px", overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", fontFamily: "'DM Sans',sans-serif", minWidth: 480 }}>
           <thead>
             <tr>
               <td style={{ padding: "12px 10px", fontSize: 10, color: "#334155", textTransform: "uppercase", letterSpacing: "0.08em", width: 140 }}>Metric</td>
-              {items.map(item => (
-                <td key={item.id} style={{ padding: "12px 10px", textAlign: "center", minWidth: 140 }}>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: "#f1f5f9", marginBottom: 2 }}>{item.address}</div>
-                  <div style={{ fontSize: 11, color: "#334155" }}>{item.neighborhood}</div>
-                  <button onClick={() => onRemove(item.id)} style={{ fontSize: 10, color: "#ef444488", background: "none", border: "none", cursor: "pointer", marginTop: 4 }}>Remove</button>
-                </td>
-              ))}
+              {items.map(item => {
+                const conf = CONFIDENCE(item);
+                return (
+                  <td key={item.id} style={{ padding: "12px 10px", textAlign: "center", minWidth: 160 }}>
+                    <div style={{ fontSize: 13, fontWeight: 800, color: "#f1f5f9", marginBottom: 2 }}>{item.address}</div>
+                    <div style={{ fontSize: 11, color: "#475569", marginBottom: 4 }}>{item.neighborhood}</div>
+                    <div style={{ fontSize: 10, color: conf.color, fontWeight: 600 }}>● {conf.label}</div>
+                    <button onClick={() => onRemove(item.id)} style={{ fontSize: 10, color: "#ef444488", background: "none", border: "none", cursor: "pointer", marginTop: 6 }}>Remove</button>
+                  </td>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
@@ -459,12 +547,12 @@ function ComparePanel({ items, onRemove, onClose }) {
               const best = higher ? Math.max(...vals) : Math.min(...vals);
               return (
                 <tr key={key} style={{ borderTop: "1px solid #0f172a" }}>
-                  <td style={{ padding: "10px", fontSize: 12, color: "#64748b" }}>{label}</td>
+                  <td style={{ padding: "10px 12px", fontSize: 12, color: "#64748b" }}>{label}</td>
                   {items.map((item, idx) => {
                     const v = vals[idx];
                     const isBest = v === best;
                     return (
-                      <td key={item.id} style={{ padding: "10px", textAlign: "center" }}>
+                      <td key={item.id} style={{ padding: "10px 12px", textAlign: "center", background: isBest ? "#061a0e" : undefined }}>
                         <span style={{ fontSize: 14, fontWeight: isBest ? 800 : 400, color: isBest ? "#10b981" : "#64748b" }}>
                           {fmt(v)}{isBest && <span style={{ marginLeft: 4, fontSize: 10 }}>✓</span>}
                         </span>
@@ -484,17 +572,10 @@ function ComparePanel({ items, onRemove, onClose }) {
 // ── Map ────────────────────────────────────────────────────────────────────
 function DineIQMap({ locations, selectedId, flyTo, onSelect }) {
   return (
-    <MapContainer
-      center={[39.952, -75.165]}
-      zoom={13}
-      style={{ height: "100%", width: "100%" }}
-      zoomControl={false}
-    >
-      <TileLayer
-        url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-        attribution='&copy; <a href="https://carto.com/">CARTO</a>'
-      />
-      <MapFitBounds locations={locations} />
+    <MapContainer center={[39.952, -75.165]} zoom={13}
+      style={{ height: "100%", width: "100%" }} zoomControl={false}>
+      <TileLayer url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png" attribution='&copy; CARTO' />
+      <ResetView />
       {flyTo && <MapFlyTo lat={flyTo.lat} lon={flyTo.lon} />}
       {locations.map((loc, i) => (
         <Marker key={loc.id} position={[loc.lat, loc.lon]}
@@ -502,14 +583,14 @@ function DineIQMap({ locations, selectedId, flyTo, onSelect }) {
           eventHandlers={{ click: () => onSelect(loc) }}>
           <Popup>
             <div style={{ fontFamily: "'DM Sans',sans-serif", minWidth: 200 }}>
-              <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 3, color: "#111" }}>{loc.address}</div>
+              <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 3 }}>{loc.address}</div>
               <div style={{ fontSize: 11, color: "#666", marginBottom: 6 }}>{loc.neighborhood} · {loc.zip}</div>
-              <div style={{ display: "flex", alignItems: "baseline", gap: 6, marginBottom: 4 }}>
-                <span style={{ fontSize: 24, fontWeight: 900, color: SC(loc.score) }}>{loc.score}</span>
-                <span style={{ fontSize: 11, color: "#999" }}>/ 100 opportunity</span>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 6, marginBottom: 3 }}>
+                <span style={{ fontSize: 22, fontWeight: 900, color: SC(loc.score) }}>{loc.score}</span>
+                <span style={{ fontSize: 11, color: "#999" }}>/100 · {SCORE_LABEL(loc.score)}</span>
               </div>
               <div style={{ fontSize: 11, color: "#666" }}>
-                ${((loc.details?.est_monthly_rent_2000sqft || 0) / 1000).toFixed(1)}K/mo est. rent · {loc.details?.n_nearby_competitors || 0} rivals
+                ${((loc.details?.est_monthly_rent_2000sqft || 0) / 1000).toFixed(1)}K/mo · {loc.details?.n_nearby_competitors || 0} rivals
               </div>
             </div>
           </Popup>
@@ -519,7 +600,7 @@ function DineIQMap({ locations, selectedId, flyTo, onSelect }) {
   );
 }
 
-// ── Filter bar ─────────────────────────────────────────────────────────────
+// ── Filter Bar ─────────────────────────────────────────────────────────────
 function FilterBar({ filters, onChange }) {
   const sel = { padding: "7px 12px", borderRadius: 9, border: "1px solid #1e293b", background: "#0d1117", color: "#94a3b8", fontSize: 12, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" };
   return (
@@ -545,7 +626,7 @@ function FilterBar({ filters, onChange }) {
       {Object.values(filters).some(Boolean) && (
         <button onClick={() => onChange({ neighborhood: null, competition: null, maxRent: null })}
           style={{ padding: "6px 12px", borderRadius: 8, border: "1px solid #ef444433", background: "transparent", color: "#ef4444", fontSize: 11, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" }}>
-          Clear
+          Clear filters
         </button>
       )}
     </div>
@@ -564,26 +645,21 @@ const STYLES = `
   .leaflet-popup-content { margin:0; padding:14px 16px; }
   .leaflet-popup-tip { background:#fff; }
   .leaflet-popup-close-button { color:#999 !important; font-size:18px !important; top:8px !important; right:10px !important; }
-
   .c-btn { padding:8px 15px; border-radius:999px; border:1px solid #1e293b; background:transparent; color:#475569; font-size:13px; cursor:pointer; font-family:'DM Sans',sans-serif; font-weight:500; transition:all 0.12s; }
   .c-btn:hover { border-color:#3b82f655; color:#cbd5e1; background:#0f172a; }
   .c-btn.on { border-color:#10b981; color:#10b981; background:#10b98112; font-weight:700; }
   .c-btn.hint { border-color:#3b82f633; color:#3b82f6; background:#3b82f610; }
   .c-btn.fusion { border-style:dashed; }
   .c-btn.fusion.on { border-style:solid; }
-
   .p-card { padding:18px 16px; border-radius:14px; border:1px solid #1e293b; background:transparent; cursor:pointer; text-align:left; transition:all 0.12s; font-family:'DM Sans',sans-serif; width:100%; }
   .p-card:hover { border-color:#3b82f633; background:#0f172a; }
   .p-card.on { border-color:#10b981; background:#10b98108; }
   .p-card.hint { border-color:#3b82f633; background:#3b82f608; }
-
-  .go-btn { padding:16px 44px; border-radius:12px; background:#10b981; color:#fff; border:none; font-size:16px; font-weight:700; cursor:pointer; font-family:'DM Sans',sans-serif; transition:all 0.2s; letter-spacing:0.01em; }
+  .go-btn { padding:16px 44px; border-radius:12px; background:#10b981; color:#fff; border:none; font-size:16px; font-weight:700; cursor:pointer; font-family:'DM Sans',sans-serif; transition:all 0.2s; }
   .go-btn:hover:not(:disabled) { background:#059669; transform:translateY(-2px); box-shadow:0 10px 28px #10b98144; }
   .go-btn:disabled { opacity:0.25; cursor:not-allowed; }
-
   .prompt-ta { width:100%; background:transparent; border:none; outline:none; color:#f1f5f9; font-family:'DM Sans',sans-serif; font-size:15px; line-height:1.7; resize:none; }
   .prompt-ta::placeholder { color:#1e293b; }
-
   @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
   .blink { animation:blink 0.9s step-end infinite; }
 `;
@@ -603,17 +679,20 @@ function Landing({ onStart }) {
         </motion.button>
       </nav>
 
-      <div style={{ maxWidth: 900, margin: "0 auto", padding: "100px 48px 80px", textAlign: "center" }}>
+      <div style={{ maxWidth: 900, margin: "0 auto", padding: "96px 48px 72px", textAlign: "center" }}>
         <motion.div initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7 }}>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "7px 18px", borderRadius: 999, background: "#10b98115", border: "1px solid #10b98133", fontSize: 12, color: "#10b981", marginBottom: 28, fontWeight: 600, fontFamily: "'DM Sans',sans-serif" }}>
-            ✦ XGBoost + Huff Gravity · OPA Rent Data · Philadelphia
+            ✦ Analysing 2,800+ locations using real rent data, demographics and competition patterns
           </div>
-          <h1 style={{ fontFamily: "'Fraunces',serif", fontSize: "clamp(48px,7vw,84px)", fontWeight: 900, lineHeight: 1.04, color: "#f1f5f9", marginBottom: 24, letterSpacing: "-0.025em" }}>
-            Find the perfect spot<br />
-            <em style={{ color: "#10b981" }}>before you sign the lease.</em>
+          <h1 style={{ fontFamily: "'Fraunces',serif", fontSize: "clamp(44px,6.5vw,80px)", fontWeight: 900, lineHeight: 1.05, color: "#f1f5f9", marginBottom: 20, letterSpacing: "-0.025em" }}>
+            Don't guess where to open.<br />
+            <em style={{ color: "#10b981" }}>Use data to find your best location.</em>
           </h1>
-          <p style={{ fontSize: 18, color: "#475569", lineHeight: 1.8, maxWidth: 580, margin: "0 auto 44px", fontFamily: "'DM Sans',sans-serif" }}>
-            DineIQ scores 2,829 vacant restaurant spaces in Philadelphia using demographics, competition analysis, real OPA rent estimates, and machine learning.
+          <p style={{ fontSize: 18, color: "#475569", lineHeight: 1.8, maxWidth: 560, margin: "0 auto 16px", fontFamily: "'DM Sans',sans-serif" }}>
+            DineIQ scores every vacant restaurant space in Philadelphia against real OPA rent data, neighbourhood demographics, and live competition density.
+          </p>
+          <p style={{ fontSize: 14, color: "#334155", marginBottom: 44, fontFamily: "'DM Sans',sans-serif" }}>
+            Every recommendation includes what works, what could go wrong, and a confidence rating.
           </p>
           <motion.button whileHover={{ scale: 1.02, boxShadow: "0 10px 36px #10b98144" }} whileTap={{ scale: 0.98 }} onClick={onStart}
             style={{ padding: "18px 44px", borderRadius: 14, background: "#10b981", color: "#fff", border: "none", fontSize: 17, fontWeight: 700, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" }}>
@@ -622,22 +701,22 @@ function Landing({ onStart }) {
         </motion.div>
 
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.6 }}
-          style={{ display: "flex", justifyContent: "center", gap: 52, marginTop: 80, flexWrap: "wrap", paddingTop: 52, borderTop: "1px solid #0f172a" }}>
+          style={{ display: "flex", justifyContent: "center", gap: 52, marginTop: 72, flexWrap: "wrap", paddingTop: 48, borderTop: "1px solid #0f172a" }}>
           {[{ n: "2,829", l: "Candidate Spaces" }, { n: "22", l: "Cuisine Types" }, { n: "408", l: "Census Tracts" }, { n: "0.758", l: "Model R²" }].map(({ n, l }) => (
             <div key={l} style={{ textAlign: "center" }}>
-              <div style={{ fontSize: 32, fontWeight: 900, color: "#f1f5f9", fontFamily: "'Fraunces',serif" }}>{n}</div>
+              <div style={{ fontSize: 30, fontWeight: 900, color: "#f1f5f9", fontFamily: "'Fraunces',serif" }}>{n}</div>
               <div style={{ fontSize: 12, color: "#334155", marginTop: 5, fontFamily: "'DM Sans',sans-serif" }}>{l}</div>
             </div>
           ))}
         </motion.div>
       </div>
 
-      <div style={{ maxWidth: 900, margin: "0 auto", padding: "0 48px 100px" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 18 }}>
+      <div style={{ maxWidth: 900, margin: "0 auto", padding: "0 48px 96px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 16 }}>
           {[
-            { n: "01", t: "Describe your concept", b: "Type a plain English description or select cuisine type and price range manually." },
-            { n: "02", t: "We score every location", b: "Our model evaluates 2,829 closed food-service spaces using demographics, competition, and OPA rent data." },
-            { n: "03", t: "Pick your location", b: "Interactive map with ranked results, rent estimates, neighbourhood filters, and side-by-side comparison." },
+            { n: "01", t: "Describe your concept", b: "Tell us your cuisine type and price range. Add a plain English description for smarter results." },
+            { n: "02", t: "We score every location", b: "Our model evaluates 2,829 closed food-service spaces using real demographics, OPA rent data, and competition density." },
+            { n: "03", t: "Get a full analysis", b: "Each recommendation includes opportunity score, confidence rating, 'why this works', risks, and side-by-side comparison." },
           ].map(({ n, t, b }) => (
             <div key={n} style={{ background: "#0d1117", border: "1px solid #1e293b", borderRadius: 16, padding: "26px" }}>
               <div style={{ fontSize: 11, color: "#10b981", letterSpacing: "0.15em", fontFamily: "'DM Sans',sans-serif", fontWeight: 700, marginBottom: 14 }}>{n}</div>
@@ -771,8 +850,15 @@ function ResultsPage({ cuisine, price, onBack }) {
 
   const locations = useMemo(() => getLocations(cuisine, price, filters), [cuisine, price, filters]);
   const allCount = useMemo(() => getLocations(cuisine, price, {}).length, [cuisine, price]);
+  const top3 = useMemo(() => getLocations(cuisine, price, {}).slice(0, 3), [cuisine, price]);
 
-  const STEPS = ["Scanning 2,829 candidate spaces...", "Loading OPA rent estimates...", "Running XGBoost model...", "Applying cuisine affinity weights...", "Ranking by opportunity score..."];
+  const STEPS = [
+    "Scanning 2,829 candidate spaces...",
+    "Loading OPA rent estimates...",
+    "Running XGBoost opportunity model...",
+    "Generating confidence ratings...",
+    "Ranking by opportunity score...",
+  ];
 
   useEffect(() => {
     let i = 0;
@@ -791,20 +877,28 @@ function ResultsPage({ cuisine, price, onBack }) {
       return [...prev, loc];
     });
   }
+  function compareTop3() { setComparing(top3); setShowCompare(true); }
 
   return (
     <div style={{ minHeight: "100vh", background: "#080c10", color: "#f1f5f9", display: "flex", flexDirection: "column" }}>
       <nav style={{ padding: "14px 24px", display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #0f172a", position: "sticky", top: 0, background: "#080c10", zIndex: 100, flexShrink: 0 }}>
         <span style={{ fontFamily: "'Fraunces',serif", fontWeight: 900, color: "#f1f5f9", fontSize: 22, cursor: "pointer" }} onClick={onBack}>DineIQ</span>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {/* KILLER FEATURE: Compare Top 3 */}
+          {!loading && (
+            <button onClick={compareTop3}
+              style={{ padding: "8px 16px", borderRadius: 9, background: "linear-gradient(135deg,#1d4ed8,#7c3aed)", border: "none", color: "#fff", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" }}>
+              ⚡ Compare Top 3
+            </button>
+          )}
           {comparing.length > 0 && (
             <button onClick={() => setShowCompare(!showCompare)}
-              style={{ padding: "8px 16px", borderRadius: 9, background: "#3b82f620", border: "1px solid #3b82f655", color: "#3b82f6", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" }}>
-              Compare ({comparing.length}) {showCompare ? "▼" : "▲"}
+              style={{ padding: "8px 14px", borderRadius: 9, background: "#3b82f620", border: "1px solid #3b82f655", color: "#3b82f6", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" }}>
+              My Compare ({comparing.length}) {showCompare ? "▼" : "▲"}
             </button>
           )}
           <button onClick={onBack}
-            style={{ padding: "8px 16px", borderRadius: 9, background: "transparent", border: "1px solid #1e293b", color: "#475569", fontSize: 13, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" }}>
+            style={{ padding: "8px 14px", borderRadius: 9, background: "transparent", border: "1px solid #1e293b", color: "#475569", fontSize: 13, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" }}>
             ← New Search
           </button>
         </div>
@@ -835,7 +929,6 @@ function ResultsPage({ cuisine, price, onBack }) {
         <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", height: "calc(100vh - 57px)" }}>
           <FilterBar filters={filters} onChange={setFilters} />
           <div style={{ flex: 1, display: "grid", gridTemplateColumns: "430px 1fr", overflow: "hidden" }}>
-            {/* Left panel */}
             <div style={{ overflowY: "auto", borderRight: "1px solid #0f172a", display: "flex", flexDirection: "column" }}>
               <div style={{ padding: "14px 14px 10px", borderBottom: "1px solid #0f172a", background: "#080c10", position: "sticky", top: 0, zIndex: 10 }}>
                 <div style={{ fontSize: 12, color: "#334155", marginBottom: 4, fontFamily: "'DM Sans',sans-serif" }}>
@@ -859,32 +952,22 @@ function ResultsPage({ cuisine, price, onBack }) {
 
               <div style={{ margin: "8px 10px 20px", padding: "12px 14px", background: "#0a0f17", borderRadius: 10, fontSize: 11, color: "#1e293b", lineHeight: 1.8, fontFamily: "'DM Sans',sans-serif" }}>
                 <strong style={{ color: "#2a3a4a" }}>Model: </strong>
-                XGBoost (CV R²=0.758) + Huff Gravity + OPA rent estimates on 2,829 closed food-service spaces. Census ACS 2022 · Yelp Open Dataset · Philadelphia FIPS 42101.
+                XGBoost (CV R²=0.758) + Huff Gravity + OPA rent estimates. Census ACS 2022 · Yelp Open Dataset · Philadelphia FIPS 42101. Rent estimates based on 7% cap rate applied to OPA market values — for indicative purposes only.
               </div>
             </div>
 
-            {/* Map */}
             <div style={{ position: "relative", overflow: "hidden" }}>
-              <DineIQMap
-                locations={locations.slice(0, 15)}
-                selectedId={selectedId}
-                flyTo={flyTo}
-                onSelect={selectLoc}
-              />
+              <DineIQMap locations={locations.slice(0, 15)} selectedId={selectedId} flyTo={flyTo} onSelect={selectLoc} />
             </div>
           </div>
         </div>
       )}
 
-      {/* Detail drawer — rendered at root level with proper z-index */}
       <AnimatePresence>
         {drawerLoc && (
-          <DetailDrawer
-            loc={drawerLoc}
-            onClose={() => setDrawerLoc(null)}
+          <DetailDrawer loc={drawerLoc} onClose={() => setDrawerLoc(null)}
             onCompare={toggleCompare}
-            isComparing={!!comparing.find(l => l.id === drawerLoc.id)}
-          />
+            isComparing={!!comparing.find(l => l.id === drawerLoc.id)} />
         )}
       </AnimatePresence>
 
@@ -892,8 +975,7 @@ function ResultsPage({ cuisine, price, onBack }) {
         {showCompare && comparing.length > 0 && (
           <ComparePanel items={comparing}
             onRemove={id => setComparing(prev => prev.filter(l => l.id !== id))}
-            onClose={() => setShowCompare(false)}
-          />
+            onClose={() => setShowCompare(false)} />
         )}
       </AnimatePresence>
     </div>
